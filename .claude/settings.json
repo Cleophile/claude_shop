@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(less *)",
+      "Bash(more *)",
+      "Bash(grep *)",
+      "Bash(find *)",
+      "Bash(wc *)",
+      "Bash(file *)",
+      "Bash(du *)",
+      "Bash(df *)",
+      "Bash(which *)",
+      "Bash(command -v *)",
+      "Bash(jq *)",
+      "Bash(getent hosts *)",
+      "Bash(nslookup *)",
+
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git diff *)",
+      "Bash(git status *)",
+      "Bash(git branch *)",
+      "Bash(git tag *)",
+      "Bash(git remote *)",
+      "Bash(git ls-files *)",
+      "Bash(git blame *)",
+      "Bash(git rev-parse *)",
+      "Bash(git check-ignore *)",
+      "Bash(git stash list *)",
+      "Bash(git worktree list *)"
+    ]
+  }
+}
