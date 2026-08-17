@@ -1,0 +1,28 @@
+# Claude Code — local settings (shared .claude/settings.json and skills are tracked)
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python (scraping scripts, notebooks)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Node
+node_modules/
+
+# Env / secrets
+.env
+.env.*
