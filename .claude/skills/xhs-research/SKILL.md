@@ -47,7 +47,13 @@ python3 .claude/skills/xhs-research/scripts/xhs.py search \
 # 3) 单篇笔记（需要带 xsec_token 的链接，可从搜索结果卡片拿到）
 python3 .claude/skills/xhs-research/scripts/xhs.py note \
   --url "https://www.xiaohongshu.com/search_result/6a7b1b8a000000002403ee24?xsec_token=..."
+
+# 4) 验证码人工处理（默认已开启，1 分钟）：遇到验证码页时弹出浏览器窗口，
+#    等账号本人手动完成；脚本只轮询等待不碰验证码；自动切换有头模式；
+#    1 分钟内未完成则按红线停止、隔天再试。关闭：--captcha-pause 0；调时长：--captcha-pause 5
 ```
+
+> 实例互斥锁：每次运行自动获取 `/tmp/xhs_research.lock`（flock，进程退出自动释放）。另一个实例运行时直接退出（退出码 3）——双实例并行跑同一账号是实测触发风控的直接原因，切勿用 `--profile-dir` 等参数绕锁。
 
 选项：`--browser auto|firefox|chrome|chromium|brave`、`--headed`（有头模式，需桌面会话）、`--profile-dir DIR`（持久化浏览器 profile）、`--curl-cmd-file FILE`（手动 cookie 兜底）。
 
@@ -148,7 +154,7 @@ python3 ... search --keyword "..." --max-notes 1000 --remind-at 500
 
 ## 安全红线（三层模型）
 
-**第一层 tripwire（永远硬停，不可配置）**：检测到验证码/风控页 → 立即停止并保存 checkpoint；连续 3 篇「无法浏览」→ 停止；批间冷却后重测登录失效 → 停止。请勿绕过验证码、勿自动打码；如遇验证码，请账号本人在真实浏览器手动完成，隔天再试。
+**第一层 tripwire（永远硬停，不可配置）**：检测到验证码/风控页 → 默认弹出浏览器窗口由**账号本人**手动完成验证（脚本只轮询等待页面恢复，不碰验证码输入），**1 分钟**内未完成则立即停止并保存 checkpoint、隔天再试（`--captcha-pause 0` 关闭人工流程=检测即停；数值可调，如 `--captcha-pause 5`）；通过后冷却 60 秒重试当前笔记。连续 3 篇「无法浏览」→ 停止；批间冷却后重测登录失效 → 停止。请勿绕过验证码、勿自动打码。**实例互斥锁**：启动时获取 `/tmp/xhs_research.lock`，另一个实例运行时直接退出（退出码 3）——并行多实例是 2026-08-24 风控的直接原因。
 
 **第二层 节奏（默认开启，参数可调）**：笔记之间串行 + 随机 1.5–4 秒；每 `--batch-size`（默认 25）篇后冷却 30–45 秒并落盘 checkpoint。这是防触发风控的主要手段，**不建议调小**（测试例外）。
 
@@ -165,7 +171,7 @@ python3 ... search --keyword "..." --max-notes 1000 --remind-at 500
 | 3 | `--headed` 有头模式（真实渲染，检测面更小） | 中高 |
 | 4 | 换用账号本人真实浏览器会话（本 skill 默认即此） | 中 |
 | 5 | 代理/IP 轮换（住宅代理优先） | 高（有成本） |
-| 6 | 验证码服务 | 最后手段 |
+| 6 | 验证码页 → 默认弹出窗口由账号本人手动完成（1 分钟，`--captcha-pause N` 调时长 / 0 关闭；不自动打码） | 中高 |
 
 参考：<https://thunderbit.com/zh-Hans/blog/openclaw-browser-automation-setup>、<https://github.com/openclaw/openclaw/blob/main/docs/tools/browser-login.md>
 
@@ -190,5 +196,6 @@ python3 ... search --keyword "..." --max-notes 1000 --remind-at 500
 | `check-login` 报失效 | 在浏览器里重新登录 xiaohongshu.com，等页面完全加载后再运行 |
 | 连续 3 篇无法浏览自动中止 | session 疑似被风控 → 停止，隔天再试 |
 | Chrome cookie 解密失败 | keyring 不可用或 v11 加密 → 用 `--curl-cmd-file` 手动模式 |
-| 验证码页面 | 停止操作；账号本人在真实浏览器手动验证，隔天再试 |
+| 验证码页面 | 默认弹出窗口等人工完成（1 分钟），未完成则停止、隔天再试；`--captcha-pause 0` 关闭人工流程 |
+| 启动即退出「另一个 xhs-research 实例正在运行」（退出码 3） | 有并行实例在跑同一账号 → 等它结束；确认没有其他会话/定时任务在跑 XHS |
 | 运行中途停止/中断 | checkpoint 已自动保存 → 用 `--resume` 续抓（跳过已抓的 note_id） |

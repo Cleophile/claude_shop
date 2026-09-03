@@ -26,3 +26,9 @@ node_modules/
 # Env / secrets
 .env
 .env.*
+
+# Scraped / downloaded data
+vod_data/
+xhs_data/
+flight_saver_data/
+travel/

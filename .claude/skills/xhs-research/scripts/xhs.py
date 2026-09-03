@@ -12,12 +12,17 @@ xhs-research: 复用本机浏览器中已登录的小红书会话，抓取搜索
 - 不直连 API（接口带 X-s/X-t 签名），只驱动真实页面 DOM。
 - 笔记详情必须带 xsec_token；token 只出现在搜索结果卡片 a.cover 的 href 里。
 - 登录有效性：检查 localStorage 的 RWP_LOGIN_TOKEN（站方 JS 写入），不看 __INITIAL_STATE__。
-- 反爬保护：串行、随机 1.5-4s 间隔、单次 ≤30 篇、验证码/连续失败自动中止。
+- 反爬保护：串行、随机 1.5-4s 间隔、单次 ≤30 篇、验证码/连续失败自动中止；
+  验证码页默认弹出窗口由账号本人手动完成（1 分钟，未完成仍中止），
+  --captcha-pause 0 可关闭人工流程。
+- 实例互斥：启动时获取机器级 flock 锁，拒绝与其它 xhs-research 实例并行
+  （双实例并行曾直接触发账号风控）。
 """
 
 import argparse
 import asyncio
 import base64
+import fcntl
 import glob
 import hashlib
 import json
@@ -29,6 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from datetime import datetime
 
@@ -46,6 +52,29 @@ Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh']});
 """
 
 RISK_WORDS = ["安全验证", "滑动验证", "点选验证", "验证码", "风控", "访问频繁"]
+
+LOCK_FILE = "/tmp/xhs_research.lock"
+
+
+def acquire_lock():
+    """机器级互斥锁：防止多个 xhs-research 实例并行跑同一账号（红线；历史上
+    双实例并行 10 分钟即触发风控）。flock 随进程退出自动释放，无需清理；
+    锁文件记录持有者 PID，供冲突时提示。"""
+    f = open(LOCK_FILE, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        holder = f.read().strip() or "未知"
+        print("!! 另一个 xhs-research 实例正在运行（持有锁的 PID: %s）。\n"
+              "   并行跑同一账号会触发平台风控（2026-08-24 已发生过），"
+              "请等它结束后再运行。" % holder)
+        sys.exit(3)
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
 
 
 # --------------------------------------------------------------------------
@@ -491,6 +520,43 @@ async def open_note(ctx, href):
         await page.close()
 
 
+async def wait_captcha(ctx, href, timeout_min):
+    """验证码人工处理：在脚本自己的浏览器窗口打开页面，由账号本人手动完成
+    验证（不自动打码——红线）。轮询检测页面恢复正常后返回 True；超时 False。
+    需有头模式（调用方已强制切换），否则窗口不可见。"""
+    print("!! 检测到风控/验证码页面。已弹出浏览器窗口，请账号本人手动完成验证"
+          "（最多 %d 分钟）。" % timeout_min)
+    url = href if href.startswith("http") else "https://www.xiaohongshu.com" + href
+    pg = await ctx.new_page()
+    try:
+        await pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+        await pg.wait_for_timeout(4000)
+        deadline = time.time() + timeout_min * 60
+        last_note = 0
+        while time.time() < deadline:
+            try:
+                body = await pg.evaluate(
+                    "() => document.body ? document.body.innerText.slice(0, 3000) : ''")
+            except Exception:
+                await asyncio.sleep(5)
+                continue
+            if len(body) > 30 and not page_has_risk(body):
+                print("✓ 验证码已通过")
+                return True
+            if time.time() - last_note >= 30:
+                last_note = time.time()
+                print("  等待人工验证中… 剩余约 %.0f 分钟"
+                      % max(0, (deadline - time.time()) / 60))
+            await asyncio.sleep(5)
+        print("!! 等待人工验证超时（%d 分钟）" % timeout_min)
+        return False
+    except Exception as e:
+        print("  验证码窗口打开失败: %s" % str(e)[:120])
+        return False
+    finally:
+        await pg.close()
+
+
 async def cmd_search(args):
     cookies, src = extract_cookies(args)
     print("cookie 来源: %s" % src)
@@ -560,6 +626,15 @@ async def cmd_search(args):
                         continue
                     await asyncio.sleep(random.uniform(1.5, 4.0))
                     r = await open_note(ctx, c["href"])
+                    if r.get("risk") and args.captcha_pause > 0:
+                        cleared = await wait_captcha(ctx, c["href"], args.captcha_pause)
+                        if not cleared:
+                            print("!! 人工验证未通过，停止（checkpoint 已保存，隔天再试）")
+                            stopped = "risk"
+                            break
+                        print("  ↻ 已通过验证，冷却 60 秒后重试当前笔记")
+                        await asyncio.sleep(60)
+                        r = await open_note(ctx, c["href"])
                     if r.get("risk"):
                         print("!! 检测到风控/验证码页面，立即停止（请勿绕过验证码，隔天再试）")
                         stopped = "risk"
@@ -690,6 +765,9 @@ def main():
                     help="批间冷却随机下限（秒）")
     p2.add_argument("--cool-down-max", type=float, default=45,
                     help="批间冷却随机上限（秒）")
+    p2.add_argument("--captcha-pause", type=float, default=1,
+                    help="遇到验证码页时弹出浏览器窗口，等待账号本人手动完成"
+                         "（默认 1 分钟；0=关闭）。自动切换有头模式；自动打码仍禁止")
     p2.add_argument("--resume", action="store_true",
                     help="从 checkpoint 续抓（跳过已处理的 note_id）")
     p2.add_argument("--checkpoint", default=None,
@@ -703,6 +781,11 @@ def main():
     p3.set_defaults(func=cmd_note)
 
     args = ap.parse_args()
+    lock_f = acquire_lock()  # 机器级互斥锁：拒绝与其它实例并行（见函数注释）
+    if getattr(args, "captcha_pause", 0) > 0 and not args.headed:
+        args.headed = True
+        print("验证码人工处理已启用（%.0f 分钟）：自动切换有头模式"
+              "（验证码窗口需要可见，需桌面会话）" % args.captcha_pause)
     try:
         sys.exit(asyncio.run(args.func(args)))
     except RuntimeError as e:
